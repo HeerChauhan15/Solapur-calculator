@@ -3,81 +3,79 @@ import pandas as pd
 import numpy as np
 import os
 import re
-from openpyxl import load_workbook
-from openpyxl.styles import Font, Alignment
-from openpyxl.utils import get_column_letter
 
 st.set_page_config(
-    page_title="Aviva Client Premium Calculator",
+    page_title="GCL Client Calculator",
     page_icon="💰",
     layout="wide"
 )
 
-st.title("💰 Aviva Client Premium Calculator")
+st.title("💰 GCL Client Calculator")
 st.markdown("Select plan details below")
-
-# Single Life only
-FILE_MAP = {
-    ("Level",    "Home Loan"):     "home level.xlsx",
-    ("Level",    "LAP"):           "lap level.xlsx",
-    ("Level",    "Personal Loan"): "pl level.xlsx",
-    ("Reducing", "Home Loan"):     "home loan reducing.xlsx",
-    ("Reducing", "LAP"):           "lap - reducing.xlsx",
-    ("Reducing", "Personal Loan"): "pl reducing.xlsx",
-}
-
-# ============================================
-# LIMITS — single source of truth
-# Rates in the backend files are per ₹1,00,000
-# ============================================
-LIMITS = {
-    "Home Loan":     {"sa": (50000, 6000000), "tenure": (2, 25)},
-    "LAP":           {"sa": (50000, 4000000), "tenure": (2, 10)},
-    "Personal Loan": {"sa": (25000, 3000000), "tenure": (2, 5)},
-}
-AGE_MIN, AGE_MAX = 18, 65
-
-
-def show_limits(loan_type, cover_type):
-    """Shows the 'Limits for current selection' box."""
-    sa_lo, sa_hi = LIMITS[loan_type]["sa"]
-    t_lo, t_hi = LIMITS[loan_type]["tenure"]
-    st.markdown(
-        f"**Limits for current selection**\n"
-        f"- Loan Type: **{loan_type}** · Cover: **{cover_type}**\n"
-        f"- Sum Assured: ₹{sa_lo:,} – ₹{sa_hi:,}\n"
-        f"- Tenure: {t_lo} – {t_hi} yrs\n"
-        f"- Age: {AGE_MIN} – {AGE_MAX}"
-    )
-
 
 # GST is fixed and always applied on top of the base rate.
 GST_RATE_FIXED = 18.0
 
 # ============================================
-# GST FORMULA (applied to every rate before premium is computed):
-#   Final Rate = Base Rate x (1 + GST% / 100)
+# SEGMENT CONFIG
+# One place to control files, Sum Assured range and Tenure range per loan type.
 # ============================================
-def apply_gst(base_rate, gst_pct=GST_RATE_FIXED):
-    return base_rate * (1 + (gst_pct / 100.0))
+SEGMENTS = {
+    "Home Loan": {
+        "files": {"Level": "home level.xlsx", "Reducing": "home loan reducing.xlsx"},
+        "sa_min": 50000, "sa_max": 6000000, "t_min": 5, "t_max": 25,
+    },
+    "Lap": {
+        "files": {"Level": "lap level.xlsx", "Reducing": "lap - reducing.xlsx"},
+        "sa_min": 50000, "sa_max": 4000000, "t_min": 2, "t_max": 10,
+    },
+    "Personal Loan": {
+        "files": {"Level": "pl level.xlsx", "Reducing": "pl reducing.xlsx"},
+        "sa_min": 25000, "sa_max": 3000000, "t_min": 2, "t_max": 5,
+    },
+}
+
+AGE_MIN, AGE_MAX = 18, 65
 
 
-def premium_breakup(base_rate, sum_assured, gst_pct=GST_RATE_FIXED):
-    """Returns (premium excl GST, GST amount, premium incl GST)."""
-    excl_gst = base_rate * (sum_assured / 100000)
-    gst_amt = excl_gst * (gst_pct / 100.0)
-    incl_gst = excl_gst + gst_amt
-    return round(excl_gst, 2), round(gst_amt, 2), round(incl_gst, 2)
+# ============================================
+# PREMIUM FORMULA (rates in the files are per ₹1,00,000):
+#   Premium (Excl. GST) = Base Rate x (Sum Assured / 1,00,000)
+#   GST Amount          = Premium (Excl. GST) x (GST% / 100)
+#   Premium (Incl. GST) = Premium (Excl. GST) + GST Amount
+# ============================================
+def compute_premium_breakdown(base_rate, sum_assured, gst_pct=GST_RATE_FIXED):
+    premium_excl_gst = base_rate * (sum_assured / 100000.0)
+    gst_amount = premium_excl_gst * (gst_pct / 100.0)
+    premium_incl_gst = premium_excl_gst + gst_amount
+    return premium_excl_gst, gst_amount, premium_incl_gst
+
+
+def _norm_name(s):
+    return re.sub(r"\s+", "", str(s)).lower()
+
+
+def resolve_file(fname):
+    """Exact match first; otherwise match ignoring spaces/case, so small
+    filename differences (e.g. 'PL-Reducing' vs 'PL- Reducing') don't break."""
+    if os.path.exists(fname):
+        return fname
+    target = _norm_name(fname)
+    for f in os.listdir("."):
+        if _norm_name(f) == target:
+            return f
+    return None
 
 
 def load_rate_table(cover_type, loan_type):
-    fname = FILE_MAP[(cover_type, loan_type)]
-    if not os.path.exists(fname):
+    fname = SEGMENTS[loan_type]["files"][cover_type]
+    path = resolve_file(fname)
+    if path is None:
         raise FileNotFoundError(
             f"File not found: '{fname}' — Please make sure this file is in the GitHub repo."
         )
 
-    raw = pd.read_excel(fname, sheet_name="Sheet1", header=None)
+    raw = pd.read_excel(path, sheet_name="Sheet1", header=None)
 
     header_row = None
     for i, row in raw.iterrows():
@@ -91,7 +89,7 @@ def load_rate_table(cover_type, loan_type):
     if header_row is None:
         raise ValueError("Could not find AGE/TERM header row in the file.")
 
-    df = pd.read_excel(fname, sheet_name="Sheet1", header=header_row)
+    df = pd.read_excel(path, sheet_name="Sheet1", header=header_row)
     df.columns = [str(c).strip() for c in df.columns]
 
     age_col = df.columns[0]
@@ -151,40 +149,47 @@ def find_sum_assured_columns(df):
 # ============================================
 # DROPDOWNS
 # ============================================
-
 col1, col2 = st.columns(2)
 with col1:
-    loan_type = st.selectbox("Select Loan Type", ["Home Loan", "LAP", "Personal Loan"])
+    loan_type = st.selectbox("Select Loan Type", list(SEGMENTS.keys()))
 with col2:
     cover_type = st.selectbox("Select Type of Cover", ["Level", "Reducing"])
 
-# Limits for the current selection
-sa_min, sa_max = LIMITS[loan_type]["sa"]
-min_tenure, max_tenure = LIMITS[loan_type]["tenure"]
-min_t, max_t = min_tenure, max_tenure
+cfg = SEGMENTS[loan_type]
+sa_min, sa_max = cfg["sa_min"], cfg["sa_max"]
+min_tenure, max_tenure = cfg["t_min"], cfg["t_max"]
+
+# Compact summary of the active selection and its limits
+st.caption(
+    f"**{loan_type} · {cover_type} cover** — "
+    f"Sum Assured ₹{sa_min:,} – ₹{sa_max:,} · Tenure {min_tenure} – {max_tenure} yrs · "
+    f"Age {AGE_MIN} – {AGE_MAX}"
+)
 
 st.divider()
 
 # ============================================
 # MANUAL SECTION
+# (keys include loan_type so ranges reset cleanly when the segment changes)
 # ============================================
-
-st.subheader("🔢 Manual Rate Lookup")
-
-show_limits(loan_type, cover_type)
+st.subheader("🔢 Individual Premium Calculator")
 
 col3, col4 = st.columns(2)
 with col3:
-    age = st.number_input("Enter Age", min_value=AGE_MIN, max_value=AGE_MAX, value=30, step=1)
+    age = st.number_input(
+        "Enter Age", min_value=AGE_MIN, max_value=AGE_MAX, value=30, step=1,
+        key=f"age_manual_{loan_type}"
+    )
 with col4:
     tenure = st.number_input(
-        "Enter Tenure",
+        "Enter Tenure (Years)",
         min_value=min_tenure,
         max_value=max_tenure,
         value=min_tenure,
-        step=1
+        step=1,
+        help=f"Tenure in years ({min_tenure} – {max_tenure}).",
+        key=f"tenure_manual_{loan_type}"
     )
-    st.caption("📅 Tenure is in Years")
 
 sum_assured_manual = st.number_input(
     "Select Sum Assured (₹)",
@@ -193,22 +198,27 @@ sum_assured_manual = st.number_input(
     value=sa_min,
     step=1,
     help=f"Enter the exact Sum Assured for this member (₹{sa_min:,} – ₹{sa_max:,}).",
-    key="sa_manual"
+    key=f"sa_manual_{loan_type}"
 )
 
 if st.button("Get Rate", type="primary"):
     try:
         df_rates, tenure_map = load_rate_table(cover_type, loan_type)
         base_rate = get_rate(df_rates, tenure_map, age, tenure)
-        excl_gst, gst_amt, incl_gst = premium_breakup(base_rate, sum_assured_manual)
+        premium_excl_gst, gst_amount, premium_incl_gst = compute_premium_breakdown(
+            base_rate, sum_assured_manual
+        )
         st.success(
             f"✅ {loan_type} | {cover_type} Cover | Age {age} | Tenure {tenure} yrs | "
-            f"Sum Assured ₹{sum_assured_manual:,} | GST {GST_RATE_FIXED}%"
+            f"Sum Assured ₹{sum_assured_manual:,} | GST {GST_RATE_FIXED:g}%"
         )
         m1, m2, m3 = st.columns(3)
-        m1.metric("Premium (Excl. GST)", f"₹ {excl_gst:,.2f}")
-        m2.metric(f"GST @ {GST_RATE_FIXED:g}%", f"₹ {gst_amt:,.2f}")
-        m3.metric("Premium (Incl. GST)", f"₹ {incl_gst:,.2f}")
+        with m1:
+            st.metric("Premium (Excl. GST)", f"₹ {round(premium_excl_gst):,}")
+        with m2:
+            st.metric(f"GST Amount ({GST_RATE_FIXED:.0f}%)", f"₹ {gst_amount:,.2f}")
+        with m3:
+            st.metric("Premium (Incl. GST)", f"₹ {premium_incl_gst:,.2f}")
     except Exception as e:
         st.error(f"Error: {e}")
 
@@ -217,21 +227,33 @@ st.divider()
 # ============================================
 # EXCEL UPLOAD SECTION
 # ============================================
+head_col, info_col = st.columns([4, 1])
+with head_col:
+    st.subheader("📂 Group Premium Calculator")
+with info_col:
+    # Popover = the "popup" for Excel requirements; keeps the page clean.
+    with st.popover("ℹ️ Excel format", use_container_width=True):
+        st.markdown("**Required columns**")
+        st.markdown(
+            "- **Name**\n"
+            "- **Age**\n"
+            "- **Sum Assured** (or **Loan Outstanding** if blank)\n"
+            "- **Tenure** (in years)"
+        )
+        st.markdown("**Limits for current selection**")
+        st.markdown(
+            f"- Loan Type: **{loan_type}** · Cover: **{cover_type}**\n"
+            f"- Sum Assured: ₹{sa_min:,} – ₹{sa_max:,}\n"
+            f"- Tenure: {min_tenure} – {max_tenure} yrs\n"
+            f"- Age: {AGE_MIN} – {AGE_MAX}"
+        )
+        st.caption("Each row uses its own Sum Assured. Rows outside the limits show an ❌ status.")
 
-st.subheader("📂 Upload Member Data for Bulk Rate Lookup")
-
-st.markdown(
-    "**Excel needs:**\n"
-    "- **Name**\n"
-    "- **Age**\n"
-    "- **Sum Assured** (or **Loan Outstanding** if blank)\n"
-    "- **Tenure** (in years)"
+uploaded_file = st.file_uploader(
+    f"Upload Excel File for {loan_type} · {cover_type} cover",
+    type=["xlsx"],
+    help="Rates are picked based on the Loan Type and Type of Cover selected above."
 )
-show_limits(loan_type, cover_type)
-
-st.warning("⚠️ Please make sure you have selected **Loan Type** and **Type of Cover** above before uploading your Excel file.")
-
-uploaded_file = st.file_uploader("Upload Excel File", type=["xlsx"])
 
 if uploaded_file is not None:
     try:
@@ -240,6 +262,8 @@ if uploaded_file is not None:
 
         st.subheader("Uploaded Data Preview")
         st.dataframe(df.head())
+
+        min_t, max_t = min_tenure, max_tenure
 
         df_rates, tenure_map = load_rate_table(cover_type, loan_type)
 
@@ -270,9 +294,9 @@ if uploaded_file is not None:
 
         df[age_col] = df[age_col].round(0).astype('Int64')
 
-        prem_excl_list = []
-        gst_list = []
-        premiums = []          # incl. GST
+        premiums_excl_gst = []
+        gst_amounts = []
+        premiums_incl_gst = []
         statuses = []
         sa_used_list = []
         for idx, row in df.iterrows():
@@ -299,48 +323,53 @@ if uploaded_file is not None:
                     raise ValueError(f"Sum Assured must be between ₹{sa_min:,} and ₹{sa_max:,}")
 
                 r_base = get_rate(df_rates, tenure_map, r_age, r_tenure)
-                p_excl, p_gst, p_incl = premium_breakup(r_base, r_sa)
-                prem_excl_list.append(p_excl)
-                gst_list.append(p_gst)
-                premiums.append(p_incl)
+                r_excl, r_gst, r_incl = compute_premium_breakdown(r_base, r_sa)
+                premiums_excl_gst.append(round(r_excl))
+                gst_amounts.append(round(r_gst, 2))
+                premiums_incl_gst.append(round(r_incl, 2))
                 statuses.append("✅")
                 sa_used_list.append(r_sa)
             except Exception as e:
-                prem_excl_list.append(None)
-                gst_list.append(None)
-                premiums.append(None)
+                premiums_excl_gst.append(None)
+                gst_amounts.append(None)
+                premiums_incl_gst.append(None)
                 statuses.append(f"❌ {e}")
                 sa_used_list.append(None)
 
         df["Sum Assured Used"] = sa_used_list
-        df["Premium (Excl. GST)"] = prem_excl_list
-        df[f"GST @ {GST_RATE_FIXED:g}%"] = gst_list
-        df["Premium (Incl. GST)"] = premiums
+        df["Premium (Excl. GST)"] = premiums_excl_gst
+        df[f"GST Amount ({GST_RATE_FIXED:.0f}%)"] = gst_amounts
+        df["Premium (Incl. GST)"] = premiums_incl_gst
         df["Status"] = statuses
 
         display_sa_col = sa_col if sa_col else lo_col
-        core_cols = [name_col, age_col, tenure_col, display_sa_col, "Sum Assured Used",
-                     "Premium (Excl. GST)", f"GST @ {GST_RATE_FIXED:g}%", "Premium (Incl. GST)"]
+        core_cols = [
+            name_col, age_col, tenure_col, display_sa_col, "Sum Assured Used",
+            "Premium (Excl. GST)", f"GST Amount ({GST_RATE_FIXED:.0f}%)", "Premium (Incl. GST)"
+        ]
         extra_cols = [c for c in df.columns if c not in core_cols]
         df = df[core_cols + extra_cols]
 
-        total_excl = pd.to_numeric(pd.Series(prem_excl_list), errors='coerce').sum()
-        total_gst = pd.to_numeric(pd.Series(gst_list), errors='coerce').sum()
-        total_premium = pd.to_numeric(pd.Series(premiums), errors='coerce').sum()
+        total_excl_gst = pd.to_numeric(pd.Series(premiums_excl_gst), errors='coerce').sum()
+        total_gst = pd.to_numeric(pd.Series(gst_amounts), errors='coerce').sum()
+        total_incl_gst = pd.to_numeric(pd.Series(premiums_incl_gst), errors='coerce').sum()
 
         t1, t2, t3 = st.columns(3)
-        t1.metric("Total (Excl. GST)", f"₹ {total_excl:,.2f}")
-        t2.metric(f"Total GST @ {GST_RATE_FIXED:g}%", f"₹ {total_gst:,.2f}")
-        t3.metric("💰 Grand Total (Incl. GST)", f"₹ {total_premium:,.2f}")
+        with t1:
+            st.metric("💰 Total Premium (Excl. GST)", f"₹ {round(total_excl_gst):,}")
+        with t2:
+            st.metric(f"💰 Total GST ({GST_RATE_FIXED:.0f}%)", f"₹ {total_gst:,.2f}")
+        with t3:
+            st.metric("💰 Grand Total Premium (Incl. GST)", f"₹ {total_incl_gst:,.2f}")
 
         st.subheader("Rate Lookup Output")
         st.dataframe(df, use_container_width=True)
 
         total_row = {c: "" for c in df.columns}
         total_row[name_col] = "TOTAL PREMIUM"
-        total_row["Premium (Excl. GST)"] = round(total_excl, 2)
-        total_row[f"GST @ {GST_RATE_FIXED:g}%"] = round(total_gst, 2)
-        total_row["Premium (Incl. GST)"] = round(total_premium, 2)
+        total_row["Premium (Excl. GST)"] = round(total_excl_gst)
+        total_row[f"GST Amount ({GST_RATE_FIXED:.0f}%)"] = round(total_gst, 2)
+        total_row["Premium (Incl. GST)"] = round(total_incl_gst, 2)
         df_out = pd.concat([df, pd.DataFrame([total_row])], ignore_index=True)
 
         output_file = "Rate_Output.xlsx"
