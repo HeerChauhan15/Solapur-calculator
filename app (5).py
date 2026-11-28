@@ -26,6 +26,31 @@ FILE_MAP = {
     ("Reducing", "Personal Loan"): "pl reducing.xlsx",
 }
 
+# ============================================
+# LIMITS — single source of truth
+# Rates in the backend files are per ₹1,00,000
+# ============================================
+LIMITS = {
+    "Home Loan":     {"sa": (50000, 6000000), "tenure": (2, 25)},
+    "LAP":           {"sa": (50000, 4000000), "tenure": (2, 10)},
+    "Personal Loan": {"sa": (25000, 3000000), "tenure": (2, 5)},
+}
+AGE_MIN, AGE_MAX = 18, 65
+
+
+def show_limits(loan_type, cover_type):
+    """Shows the 'Limits for current selection' box."""
+    sa_lo, sa_hi = LIMITS[loan_type]["sa"]
+    t_lo, t_hi = LIMITS[loan_type]["tenure"]
+    st.markdown(
+        f"**Limits for current selection**\n"
+        f"- Loan Type: **{loan_type}** · Cover: **{cover_type}**\n"
+        f"- Sum Assured: ₹{sa_lo:,} – ₹{sa_hi:,}\n"
+        f"- Tenure: {t_lo} – {t_hi} yrs\n"
+        f"- Age: {AGE_MIN} – {AGE_MAX}"
+    )
+
+
 # GST is fixed and always applied on top of the base rate.
 GST_RATE_FIXED = 18.0
 
@@ -133,17 +158,10 @@ with col1:
 with col2:
     cover_type = st.selectbox("Select Type of Cover", ["Level", "Reducing"])
 
-# ============================================
-# SUM ASSURED RANGE — rates in the backend files are per ₹1,00,000
-# Home Loan: ₹50,000 – ₹60,00,000 | LAP: ₹50,000 – ₹40,00,000
-# Personal Loan: ₹25,000 – ₹30,00,000
-# ============================================
-if loan_type == "Home Loan":
-    sa_min, sa_max = 50000, 6000000
-elif loan_type == "LAP":
-    sa_min, sa_max = 50000, 4000000
-else:  # Personal Loan
-    sa_min, sa_max = 25000, 3000000
+# Limits for the current selection
+sa_min, sa_max = LIMITS[loan_type]["sa"]
+min_tenure, max_tenure = LIMITS[loan_type]["tenure"]
+min_t, max_t = min_tenure, max_tenure
 
 st.divider()
 
@@ -153,16 +171,11 @@ st.divider()
 
 st.subheader("🔢 Manual Rate Lookup")
 
-if loan_type == "Home Loan":
-    min_tenure, max_tenure = 2, 25
-elif loan_type == "LAP":
-    min_tenure, max_tenure = 2, 10
-else:  # Personal Loan
-    min_tenure, max_tenure = 2, 5
+show_limits(loan_type, cover_type)
 
 col3, col4 = st.columns(2)
 with col3:
-    age = st.number_input("Enter Age", min_value=18, max_value=65, value=30, step=1)
+    age = st.number_input("Enter Age", min_value=AGE_MIN, max_value=AGE_MAX, value=30, step=1)
 with col4:
     tenure = st.number_input(
         "Enter Tenure",
@@ -208,10 +221,14 @@ st.divider()
 st.subheader("📂 Upload Member Data for Bulk Rate Lookup")
 
 st.markdown(
-    "Excel needs: **Name**, **Age**, **Sum Assured** (or **Loan Outstanding**), **Tenure** (years)."
+    "**Excel needs:**\n"
+    "- **Name**\n"
+    "- **Age**\n"
+    "- **Sum Assured** (or **Loan Outstanding** if blank)\n"
+    "- **Tenure** (in years)"
 )
+show_limits(loan_type, cover_type)
 
-st.caption(f"Uses each row's own Sum Assured (₹{sa_min:,} – ₹{sa_max:,}).")
 st.warning("⚠️ Please make sure you have selected **Loan Type** and **Type of Cover** above before uploading your Excel file.")
 
 uploaded_file = st.file_uploader("Upload Excel File", type=["xlsx"])
@@ -223,13 +240,6 @@ if uploaded_file is not None:
 
         st.subheader("Uploaded Data Preview")
         st.dataframe(df.head())
-
-        if loan_type == "Home Loan":
-            min_t, max_t = 2, 25
-        elif loan_type == "LAP":
-            min_t, max_t = 2, 10
-        else:  # Personal Loan
-            min_t, max_t = 2, 5
 
         df_rates, tenure_map = load_rate_table(cover_type, loan_type)
 
@@ -281,8 +291,8 @@ if uploaded_file is not None:
                 if r_sa is None:
                     raise ValueError("Sum Assured / Loan Outstanding value missing")
 
-                if r_age is None or r_age < 18 or r_age > 65:
-                    raise ValueError("Age must be between 18 and 65")
+                if r_age is None or r_age < AGE_MIN or r_age > AGE_MAX:
+                    raise ValueError(f"Age must be between {AGE_MIN} and {AGE_MAX}")
                 if r_tenure is None or r_tenure < min_t or r_tenure > max_t:
                     raise ValueError(f"Tenure must be between {min_t} and {max_t} yrs")
                 if r_sa < sa_min or r_sa > sa_max:
